@@ -1,5 +1,6 @@
 import 'package:applauncher/category_edit_page.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:applauncher/app_model.dart';
 import 'package:applauncher/store.dart';
 import 'package:applauncher/category_select_page.dart';
@@ -16,6 +17,9 @@ class _SettingsPage extends State<SettingsPage> with Store {
   late bool _isLoaded;
   late bool _isDrawerRight;
   late bool _isDarkMode;
+  bool _openCategoriesOnLaunch = false;
+  bool _externalCategoryAccess = false;
+  bool _categoryAccessLoaded = false;
   String? _appName;
   late String _packageName;
   late String _version;
@@ -30,6 +34,8 @@ class _SettingsPage extends State<SettingsPage> with Store {
     setState(() {
       _isDrawerRight = Preference.getBool(settingsDrawerRight);
       _isDarkMode = Preference.getBool(settingsDarkMode);
+      _openCategoriesOnLaunch =
+          Preference.getBool(settingsOpenCategoriesOnLaunch);
       _isLoaded = true;
       final packageInfo = Util.packageInfo;
       _appName = packageInfo.appName;
@@ -37,6 +43,39 @@ class _SettingsPage extends State<SettingsPage> with Store {
       _version = packageInfo.version;
       _buildNumber = packageInfo.buildNumber;
     });
+    _loadExternalCategoryAccess();
+  }
+
+  Future<void> _loadExternalCategoryAccess() async {
+    try {
+      final enabled =
+          await Util.platform.invokeMethod<bool>('getExternalCategoryAccess');
+      if (mounted) {
+        setState(() {
+          _externalCategoryAccess = enabled ?? false;
+          _categoryAccessLoaded = true;
+        });
+      }
+    } on PlatformException {
+      if (mounted) setState(() => _categoryAccessLoaded = true);
+    }
+  }
+
+  Future<void> _setExternalCategoryAccess(bool enabled) async {
+    final previous = _externalCategoryAccess;
+    setState(() => _externalCategoryAccess = enabled);
+    try {
+      await Util.platform.invokeMethod<bool>(
+        'setExternalCategoryAccess',
+        {'enabled': enabled},
+      );
+    } on PlatformException {
+      if (!mounted) return;
+      setState(() => _externalCategoryAccess = previous);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not update category sharing.')),
+      );
+    }
   }
 
   void _clearDbShowDialog() {
@@ -75,19 +114,9 @@ class _SettingsPage extends State<SettingsPage> with Store {
           title: new Text("Privacy Policy"),
           content: new Text(privacyPolicy),
           actions: <Widget>[
-            new TextButton(
-              child: new Text("Decline"),
-              onPressed: () {
-                Navigator.of(context).pop();
-                Preference.setBool(settingsPrivacyAccepted, false);
-              },
-            ),
-            new TextButton(
-              child: new Text("Accept"),
-              onPressed: () async {
-                Navigator.of(context).pop();
-                Preference.setBool(settingsPrivacyAccepted, true);
-              },
+            TextButton(
+              child: const Text("Close"),
+              onPressed: () => Navigator.of(context).pop(),
             ),
           ],
         );
@@ -101,25 +130,23 @@ class _SettingsPage extends State<SettingsPage> with Store {
       barrierDismissible: false, // user must tap button!
       builder: (BuildContext context) {
         return AlertDialog(
-          title: Text('Register Launch Key'),
-          content: RawKeyboardListener(
-            autofocus: true,
-            onKey: (event) {
-              if (event.runtimeType.toString() == "RawKeyDownEvent") {
-                var key = event.logicalKey.keyId;
-                Preference.setInt(settingsLaunchKey, key);
-                Navigator.of(context).pop();
-              }
-            },
-            focusNode: _focusNode,
-            child: SingleChildScrollView(
-              child: Text('Press any key'),
-            )
-          )
-        );
+            title: Text('Register Launch Key'),
+            content: RawKeyboardListener(
+                autofocus: true,
+                onKey: (event) {
+                  if (event.runtimeType.toString() == "RawKeyDownEvent") {
+                    var key = event.logicalKey.keyId;
+                    Preference.setInt(settingsLaunchKey, key);
+                    Navigator.of(context).pop();
+                  }
+                },
+                focusNode: _focusNode,
+                child: SingleChildScrollView(
+                  child: Text('Press any key'),
+                )));
       },
     );
-  }  
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -127,6 +154,15 @@ class _SettingsPage extends State<SettingsPage> with Store {
 
     if (_isLoaded) {
       settingsWidgets = <Widget>[
+        SwitchListTile(
+            title: const Text('Open Categories on launch'),
+            subtitle:
+                const Text('Start on the category page instead of All Apps.'),
+            value: _openCategoriesOnLaunch,
+            onChanged: (bool value) {
+              setState(() => _openCategoriesOnLaunch = value);
+              Preference.setBool(settingsOpenCategoriesOnLaunch, value);
+            }),
         SwitchListTile(
             title: const Text('Dark Mode'),
             subtitle: const Text('Set theme brightness to dark.'),
@@ -149,6 +185,16 @@ class _SettingsPage extends State<SettingsPage> with Store {
               Preference.setBool(settingsDrawerRight, value);
               appDrawerState!.updatePrefs();
             }),
+        SwitchListTile(
+          title: const Text('Allow other apps to read categories'),
+          subtitle: const Text(
+            'When enabled, any app can read app names, package IDs, and category assignments. Usage data is not shared.',
+          ),
+          value: _externalCategoryAccess,
+          onChanged: _categoryAccessLoaded
+              ? (value) => _setExternalCategoryAccess(value)
+              : null,
+        ),
         ListTile(
           title: const Text('Hide Categories'),
           subtitle: const Text('Hide categories from drawer'),
@@ -220,7 +266,7 @@ class _SettingsPage extends State<SettingsPage> with Store {
           onTap: () async {
             await _showKeyPressDialog();
           },
-        )        
+        )
         // ListTile(
         //   title: Text('Drawer Settings'),
         //   subtitle: Text('Configure app drawer settings.'),

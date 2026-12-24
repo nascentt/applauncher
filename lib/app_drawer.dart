@@ -5,8 +5,14 @@ import 'package:applauncher/store.dart';
 class AppDrawer extends StatelessWidget with Store {
   final List<CategoryItem>? categories;
   final List<AppItem>? apps;
+  final Future<void> Function()? onAllAppsSelected;
+  final Future<void> Function()? onCategoriesSelected;
 
-  AppDrawer({this.categories, this.apps});
+  AppDrawer(
+      {this.categories,
+      this.apps,
+      this.onAllAppsSelected,
+      this.onCategoriesSelected});
 
   List<CategoryItem> filteredCategories() {
     var catMap = Map<String, CategoryItem>();
@@ -81,9 +87,9 @@ class AppDrawer extends StatelessWidget with Store {
               child: Image.asset(Util.asset('assets/category_apps.png'))),
           title: new Text('All Apps'),
           trailing: _appCount(CategoryItem()..appCount = totalApps()),
-          onTap: () {
-            appDrawerState!.setCategory(null);
+          onTap: () async {
             Navigator.of(context).pop();
+            await onAllAppsSelected?.call();
           },
           onLongPress: () {
             showModalBottomSheet<void>(
@@ -109,6 +115,14 @@ class AppDrawer extends StatelessWidget with Store {
                     ],
                   );
                 });
+          },
+        ),
+        new ListTile(
+          leading: Icon(Icons.category_outlined),
+          title: Text('Categories'),
+          onTap: () async {
+            Navigator.of(context).pop();
+            await onCategoriesSelected?.call();
           },
         )
       ]..addAll(filteredCategories()

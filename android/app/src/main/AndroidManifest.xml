@@ -7,6 +7,10 @@
    <application
         android:label="AppLauncher+"
         android:icon="@mipmap/launcher_icon">
+        <provider
+            android:name=".CategoryBridgeProvider"
+            android:authorities="com.altlimit.applauncher.categorybridge"
+            android:exported="true" />
         <activity
             android:name=".MainActivity"
             android:launchMode="singleTop"

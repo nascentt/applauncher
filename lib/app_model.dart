@@ -13,15 +13,13 @@ import 'package:flutter/services.dart' show rootBundle, MethodChannel;
 import 'package:package_info/package_info.dart';
 
 const bool isRelease = bool.fromEnvironment("dart.vm.product");
-final String apiUrl = isRelease
-    ? 'https://altlimit-api.appspot.com/applauncher'
-    : 'https://altlimit-api.appspot.com/applauncher';
-
 final String settingsDrawerRight = 'drawer_right';
 final String settingsDrawer = 'drawer';
 final String settingsDarkMode = 'dark_mode';
 final String settingsAppSort = 'app_sort';
-final String settingsPrivacyAccepted = 'privacy_accepted';
+final String settingsGamesView = 'games_view';
+final String settingsCategoryIconStyle = 'category_icon_style';
+final String settingsOpenCategoriesOnLaunch = 'open_categories_on_launch';
 final String settingsLaunchKey = 'launch_key';
 
 final String miscCategory = '--Misc--';
@@ -54,11 +52,9 @@ final String columnCategoryPinned = 'pinned';
 final String columnCategoryHidden = 'hidden';
 
 final String privacyPolicy =
-    "Altlimit LLC and its affiliates (collectively 'Altlimit', 'applauncher', 'we' and 'us') takes your privacy seriously. To better protect your privacy we provide this privacy policy notice explaining the way your personal information is collected and used.\n\n"
-    "- We will send your personal application list to our server to figure out what category it's in.\n"
-    "- We send category  data to our server when you move your application and use it as auto suggested app category to make auto categorization smarter base on your decisions.\n";
+    "App names, package identifiers, and category assignments are stored on this device. To automatically detect a category, this app requests that app's public Google Play listing; Google receives its package identifier and your network address. This fork does not send app or category data to Altlimit. Apps without a Play Store listing may need manual categorization.\n";
 
-final RegExp catRe = new RegExp(r'"/store/apps/category/([^"]+)"]');
+final RegExp catRe = RegExp(r'/store/apps/category/([A-Z_]+)');
 
 // Update categories from
 // https://data.42matters.com/api/meta/android/apps/top_chart_categories.json
@@ -583,39 +579,34 @@ class DBProvider {
     apps.forEach((app) {
       app.categoryId = category.id;
     });
-
-    if (category.type == CategoryItem.TYPE_NONE)
-      http.post(Uri.parse(apiUrl + '/suggest'), body: {
-        'apps': apps.map((app) => app.package).join(','),
-        'category': category.key,
-      });
   }
 
   Future<bool> autoDetectCategory(List<AppItem> apps) async {
-    var appsMap = new Map<String, List<AppItem>>();
-    var futures = apps.map((app) async {
-      var category = await Util.requestPlayStoreCategory(app.package!);
-      if (category.length > 0) {
-        if (!appsMap.containsKey(category)) {
-          appsMap[category] = new List<AppItem>.empty(growable: true);
+    final appsByCategory = <String, List<AppItem>>{};
+    // Keep lookup bursts modest so Play does not reject a large app list.
+    for (var start = 0; start < apps.length; start += 4) {
+      final batch = apps.skip(start).take(4);
+      await Future.wait(batch.map((app) async {
+        final category = await Util.requestPlayStoreCategory(app.package!);
+        if (category.isNotEmpty) {
+          (appsByCategory[category] ??= <AppItem>[]).add(app);
         }
-        appsMap[category]!.add(app);
+      }));
+      if (start + 4 < apps.length) {
+        await Future.delayed(const Duration(milliseconds: 250));
       }
-    });
-    await Future.wait(futures);
-    if (appsMap.length > 0) {
-      var categories = await getCategories(keys: appsMap.keys.toList());
-      var categoryMap = new Map<String?, CategoryItem>();
-      categories.forEach((c) {
-        categoryMap[c.key] = c;
-      });
-
-      for (var key in appsMap.keys) {
-        await updateAppsCategory(appsMap[key]!, categoryMap[key]!);
-      }
-      return true;
     }
-    return false;
+
+    if (appsByCategory.isEmpty) return false;
+    final categories = await getCategories(keys: appsByCategory.keys.toList());
+    final categoriesByKey = {
+      for (final category in categories) category.key: category
+    };
+    for (final entry in appsByCategory.entries) {
+      final category = categoriesByKey[entry.key];
+      if (category != null) await updateAppsCategory(entry.value, category);
+    }
+    return true;
   }
 
   loadApps() async {
@@ -662,8 +653,7 @@ class DBProvider {
     // Update or insert built-in categories
     upsertCategories(mixedCategories, cats, batch, CategoryItem.TYPE_MIXED);
     upsertCategories(packageCategories, cats, batch, CategoryItem.TYPE_PACKAGE);
-    if (!initialImport)
-      await batch.commit(noResult: false);
+    if (!initialImport) await batch.commit(noResult: false);
 
     apps.forEach((app) async {
       if (packages.containsKey(app.packageName)) {
@@ -693,8 +683,7 @@ class DBProvider {
           await db.insert(tableAppItem, appItem.toMap());
       }
     });
-    if (initialImport)
-      await batch.commit(noResult: false);
+    if (initialImport) await batch.commit(noResult: false);
 
     if (packages.length > 0) {
       // some apps have been uninstalled let's delete it from database
@@ -705,53 +694,28 @@ class DBProvider {
       packages.clear();
     }
 
-    // Get all apps with category_id NULL
+    // Detect Play Store categories locally for unassigned apps. No app list is
+    // uploaded to an Altlimit service; Google receives each package identifier
+    // only as part of the public Play Store listing request below.
     rows = await db.rawQuery("""
-    SELECT $columnAppItemId,$columnAppItemPackage FROM $tableAppItem
-      WHERE $columnAppItemCategoryId IS NULL or $columnAppItemCategoryId = ''
+    SELECT $columnAppItemId FROM $tableAppItem
+      WHERE $columnAppItemCategoryId IS NULL OR $columnAppItemCategoryId = ''
     """);
-    if (rows.length > 0) {
-      // Get missing packages category
-      rows.forEach((row) {
-        packages[row[columnAppItemPackage] as String] =
-            row[columnAppItemId] as int?;
-      });
-      var response = await http.post(Uri.parse(apiUrl + '/import'),
-          body: {'apps': packages.keys.join(',')});
-      if (response.statusCode == 200) {
-        Map<String, dynamic> pInfo = json.decode(response.body);
-        var foundPackages = "'" + pInfo.values.join("','") + "'";
-        rows = await db.rawQuery("""
-          SELECT $columnCategoryId,$columnCategoryKey FROM $tableCategory
-          WHERE $columnCategoryKey IN ($foundPackages) OR $columnCategoryKey LIKE '--%--'
-          """);
-        var packageMap = Map<String?, int?>();
-        rows.forEach((row) {
-          packageMap[row[columnCategoryKey] as String] =
-              row[columnCategoryId] as int?;
-        });
-        var batch = db.batch();
-        var miscAppIds = new List<int?>.empty(growable: true);
-        packages.forEach((k, v) {
-          var isMisc = !pInfo.containsKey(k);
-          if (isMisc) {
-            miscAppIds.add(v);
-          }
-          batch.update(
-              tableAppItem,
-              {
-                columnAppItemCategoryId:
-                    packageMap[isMisc ? miscCategory : pInfo[k!]],
-              },
-              where: '$columnAppItemId = ?',
-              whereArgs: [v]);
-        });
-        await batch.commit();
-        // Now process misc category locally see if we see any better results
-        if (miscAppIds.length > 0) {
-          var miscApps = await getAppsBy(ids: miscAppIds);
-          await autoDetectCategory(miscApps);
-        }
+    if (rows.isNotEmpty) {
+      final appIds = rows.map((row) => row[columnAppItemId] as int?).toList();
+      final unassignedApps = await getAppsBy(ids: appIds);
+      await autoDetectCategory(unassignedApps);
+
+      // Apps with no recognized Play category remain in Misc.
+      final miscCategories = await getCategories(keys: [miscCategory]);
+      if (miscCategories.isNotEmpty) {
+        await db.update(
+          tableAppItem,
+          {columnAppItemCategoryId: miscCategories.first.id},
+          where:
+              '$columnAppItemCategoryId IS NULL OR $columnAppItemCategoryId = ?',
+          whereArgs: [''],
+        );
       }
     }
 
@@ -834,44 +798,35 @@ class Util {
   }
 
   static Future<String> requestPlayStoreCategory(String package) async {
-    print('Fetching ' + package + ' from play store...');
-    var response = await http.get(
-        Uri.parse('https://play.google.com/store/apps/details?id=' + package),
+    try {
+      final response = await http.get(
+        Uri.https('play.google.com', '/store/apps/details', {'id': package}),
         headers: {
           'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/71.0.3578.98 Safari/537.36'
-        });
-    if (response.statusCode == 404) {
-      print('Fetching ' + package + ' from suggested...');
-      response = await http
-          .post(Uri.parse(apiUrl + '/import'), body: {'apps': package});
-      if (response.statusCode == 200) {
-        Map<String, dynamic> pInfo = json.decode(response.body);
-        if (pInfo.length > 0 && pInfo.containsKey(package)) {
-          print('Found from suggested ' + pInfo[package]!);
-          return pInfo[package]!;
-        }
-      }
-    } else if (response.statusCode == 200) {
-      String body = response.body;
-      if (body.contains('<title>Not Found</title>')) {
-        print('not found');
-        return "";
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36'
+        },
+      ).timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200 ||
+          response.body.contains('<title>Not Found</title>')) {
+        debugPrint(
+            'Google Play category lookup returned HTTP ${response.statusCode}.');
+        return '';
       }
 
-      var matches = catRe.allMatches(body);
-      if (matches.length < 2) {
-        return "";
+      // Play listing HTML can include FAMILY and several alternate category links.
+      // Return the first category that this launcher actually supports, even if
+      // Google only includes one category link in the page.
+      for (final match in catRe.allMatches(response.body)) {
+        final category = match.group(1)!;
+        if (categoriesMap.containsKey(category)) return category;
       }
-
-      var cat = matches.elementAt(1).group(1).toString();
-      if (categoriesMap.containsKey(cat)) {
-        print('Found ' + cat);
-        return cat;
-      }
+      debugPrint(
+          'Google Play listing contained no recognized category metadata.');
+      return '';
+    } catch (error) {
+      debugPrint('Google Play category lookup failed for $package: $error');
+      return '';
     }
-    print('Not found');
-    return "";
   }
 }
 

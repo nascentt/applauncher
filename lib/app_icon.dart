@@ -15,7 +15,9 @@ class AppIcon extends StatelessWidget with Store {
   @override
   Widget build(BuildContext context) {
     var isDarkMode = Preference.getBool(settingsDarkMode);
-    var selected = coord != null && appDrawerState!.appLoc[0] == coord!.x && appDrawerState!.appLoc[1] == coord!.y;
+    var selected = coord != null &&
+        appDrawerState!.appLoc[0] == coord!.x &&
+        appDrawerState!.appLoc[1] == coord!.y;
     if (selected) {
       appDrawerState!.selectedApp = appItem;
     }
@@ -28,6 +30,7 @@ class AppIcon extends StatelessWidget with Store {
           }
         },
         onLongPress: () {
+          final appContext = context;
           showModalBottomSheet<void>(
               context: context,
               builder: (BuildContext context) {
@@ -40,6 +43,15 @@ class AppIcon extends StatelessWidget with Store {
                         child: Image.memory(appItem!.icon!)),
                     title: Text(appItem!.name!),
                     subtitle: category != null ? Text(category.name!) : null,
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.drive_file_move_outlined),
+                    title: const Text('Set category'),
+                    onTap: () async {
+                      Navigator.of(context).pop();
+                      await appDrawerState!
+                          .showCategoryPickerForApp(appItem!, appContext);
+                    },
                   ),
                   ListTile(
                     leading: Icon(Icons.info),
@@ -91,12 +103,15 @@ class AppIcon extends StatelessWidget with Store {
           crossAxisAlignment: CrossAxisAlignment.center,
           mainAxisSize: MainAxisSize.max,
           children: <Widget>[
-            Expanded(child:Container(
-                decoration: appDrawerState!.isSelecting && appItem!.selected || selected
-                    ? BoxDecoration(color: Colors.blueGrey)
-                    : null,
-                padding: EdgeInsets.all(10.0),                
-                child: Image.memory(appItem!.icon!, fit: BoxFit.fill))),
+            Expanded(
+                child: Container(
+                    decoration:
+                        appDrawerState!.isSelecting && appItem!.selected ||
+                                selected
+                            ? BoxDecoration(color: Colors.blueGrey)
+                            : null,
+                    padding: EdgeInsets.all(10.0),
+                    child: Image.memory(appItem!.icon!, fit: BoxFit.fill))),
             Text(
               appItem!.name!,
               style: TextStyle(

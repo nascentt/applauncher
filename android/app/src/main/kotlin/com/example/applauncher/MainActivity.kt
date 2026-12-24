@@ -33,6 +33,21 @@ class MainActivity: FlutterActivity() {
       MethodChannel(flutterEngine.dartExecutor.binaryMessenger, appPackageName).setMethodCallHandler {
         call, result ->
         when(call.method) {
+            "getExternalCategoryAccess" -> {
+                val enabled = getSharedPreferences(
+                    CategoryBridgeProvider.ACCESS_PREFS,
+                    Context.MODE_PRIVATE
+                ).getBoolean(CategoryBridgeProvider.ACCESS_ENABLED, false)
+                result.success(enabled)
+            }
+            "setExternalCategoryAccess" -> {
+                val enabled = call.argument<Boolean>("enabled") ?: false
+                getSharedPreferences(
+                    CategoryBridgeProvider.ACCESS_PREFS,
+                    Context.MODE_PRIVATE
+                ).edit().putBoolean(CategoryBridgeProvider.ACCESS_ENABLED, enabled).apply()
+                result.success(enabled)
+            }
             "createCategoryShortcut" -> {
                 val label: String? = call.argument("label");
                 val categoryId: Int? = call.argument("category_id");
